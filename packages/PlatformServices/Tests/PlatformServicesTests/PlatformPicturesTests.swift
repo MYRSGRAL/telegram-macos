@@ -42,6 +42,20 @@ final class PlatformPicturesTests: XCTestCase {
         XCTAssertNil(PlatformColor(space: .profile(Data()), components: source.components).convertedToSRGB())
     }
 
+    func testOffsetCropShapeAndBlurKeepPixelsInsideTheirOwnBounds() throws {
+        let renderer = pictures.renderer(managesColor: false)
+        let color = PlatformColor(red: 1, green: 0, blue: 0)
+        let clear: [UInt8] = [0, 0, 0, 0]
+        for bounds in [CGRect(x: 12, y: 1, width: 1, height: 1), CGRect(x: -8, y: 3, width: 1, height: 1)] {
+            let crop = pictures.color(color).cropped(to: bounds)
+            let shape = pictures.roundedRect(bounds, radius: 0, color: color)
+            let column = CGRect(x: bounds.origin.x, y: bounds.origin.y - 1, width: 1, height: 3)
+            for picture in [crop, shape, crop.applying(.blur(sigma: 1))] {
+                try assertPixels(renderer, picture, in: column, equal: [clear, red, clear])
+            }
+        }
+    }
+
     func testHeadlessPicturesKeepGeometryAndRejectPrograms() throws {
         let picture = pictures.picture(try image(width: 4, height: 2, rgba: Array(repeating: red, count: 8)))
         XCTAssertEqual(picture.extent, CGRect(x: 0, y: 0, width: 4, height: 2))
