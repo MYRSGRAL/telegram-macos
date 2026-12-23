@@ -1,4 +1,5 @@
 import AVFoundation
+import PlatformServices
 import XCTest
 @testable import TelegramMedia
 
@@ -19,16 +20,36 @@ final class VideoSeekTests: XCTestCase {
         XCTAssertTrue(ChunkMediaPlayerV2.isPreroll(try XCTUnwrap(empty), before: 0.001, seekingVideo: true))
     }
 
-    func testAudioSeekKeepsTheUnplayedSamplesOfTheFirstPacket() throws {
-        let start: Int64 = 7 * 44100, count = 1024
+    private func audioPacket(at start: CMTime, count: Int) throws -> CMSampleBuffer {
         var spec = AudioStreamBasicDescription(mSampleRate: 44100, mFormatID: kAudioFormatLinearPCM, mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked, mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: 2, mBitsPerChannel: 16, mReserved: 0)
         var format: CMAudioFormatDescription?, block: CMBlockBuffer?, sample: CMSampleBuffer?
         XCTAssertEqual(CMAudioFormatDescriptionCreate(allocator: nil, asbd: &spec, layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &format), noErr)
         XCTAssertEqual(CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: count * 4, blockAllocator: nil, customBlockSource: nil, offsetToData: 0, dataLength: count * 4, flags: 0, blockBufferOut: &block), noErr)
         let data = try XCTUnwrap(block)
         XCTAssertEqual(CMBlockBufferFillDataBytes(with: 0, blockBuffer: data, offsetIntoDestination: 0, dataLength: count * 4), noErr)
-        XCTAssertEqual(CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: nil, dataBuffer: data, formatDescription: try XCTUnwrap(format), sampleCount: count, presentationTimeStamp: CMTime(value: start, timescale: 44100), packetDescriptions: nil, sampleBufferOut: &sample), noErr)
-        let packet = try XCTUnwrap(sample), end = CMTime(value: start + Int64(count), timescale: 44100)
+        XCTAssertEqual(CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: nil, dataBuffer: data, formatDescription: try XCTUnwrap(format), sampleCount: count, presentationTimeStamp: start, packetDescriptions: nil, sampleBufferOut: &sample), noErr)
+        return try XCTUnwrap(sample)
+    }
+
+    func testTrimmedAudioAndNextPacketStayContiguous() throws {
+        let packet = try audioPacket(at: CMTime(value: 7 * 44100, timescale: 44100), count: 1024)
+        let tail = try XCTUnwrap(ChunkMediaPlayerV2.audioAfterSeek(packet, from: 7.01))
+        var timeline = PlatformAudioTimeline<CMTime>()
+        XCTAssertTrue(ChunkMediaPlayerV2.normalizeAudioSampleBuffer(tail, timeline: &timeline) === tail)
+        let end = CMTimeAdd(CMSampleBufferGetPresentationTimeStamp(tail), CMSampleBufferGetDuration(tail))
+        let next = try audioPacket(at: CMTime(value: 7023, timescale: 1000), count: 1024)
+        XCTAssertNotEqual(CMSampleBufferGetPresentationTimeStamp(next), end)
+        let aligned = ChunkMediaPlayerV2.normalizeAudioSampleBuffer(next, timeline: &timeline)
+        XCTAssertEqual(CMSampleBufferGetPresentationTimeStamp(aligned), end)
+        XCTAssertEqual(CMSampleBufferGetNumSamples(aligned), 1024)
+        XCTAssertEqual(CMSampleBufferGetDuration(aligned), CMSampleBufferGetDuration(next))
+        XCTAssertTrue(CMSampleBufferGetDataBuffer(aligned) === (try XCTUnwrap(CMSampleBufferGetDataBuffer(next))))
+    }
+
+    func testAudioSeekKeepsTheUnplayedSamplesOfTheFirstPacket() throws {
+        let start: Int64 = 7 * 44100, count = 1024
+        let packet = try audioPacket(at: CMTime(value: start, timescale: 44100), count: count)
+        let end = CMTime(value: start + Int64(count), timescale: 44100)
         for offset: Int64 in [1, 44, 441, 512, 1023] {
             let target = CMTime(value: start + offset, timescale: 44100)
             let rem = try XCTUnwrap(ChunkMediaPlayerV2.audioAfterSeek(packet, from: target.seconds))

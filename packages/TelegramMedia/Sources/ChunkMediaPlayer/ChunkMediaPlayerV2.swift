@@ -1,6 +1,8 @@
 import LottiePlayer
 import Foundation
 import AVFoundation
+import AssetBytes
+import PlatformServices
 import TelegramCore
 import SwiftSignalKit
 import Postbox
@@ -157,12 +159,6 @@ public final class ChunkMediaPlayerV2 {
         }
     }
 
-    private struct AudioBufferTimingState {
-        var sampleRate: CMTimeScale
-        var anchorPts: CMTime
-        var nextSampleOffset: Int64
-    }
-    
     private final class LoadedPartsMediaData {
         var hasFailed = false
         var ids: [ChunkMediaPlayerPart.Id] = []
@@ -171,7 +167,7 @@ public final class ChunkMediaPlayerV2 {
         var directReaderId: Double?
         var notifiedHasSound: Bool = false
         var seekFromMinTimestamp: Double?
-        var audioBufferTimingState: AudioBufferTimingState?
+        var audioTimeline = PlatformAudioTimeline<CMTime>()
         var lastVideoSeekFrame: CMSampleBuffer?
     }
     
@@ -592,7 +588,7 @@ public final class ChunkMediaPlayerV2 {
                     self.audioRenderer = audioRenderer
                     renderSynchronizer.addRenderer(audioRenderer)
                     self.loadedPartsMediaData.with { loadedPartsMediaData in
-                        loadedPartsMediaData.audioBufferTimingState = nil
+                        loadedPartsMediaData.audioTimeline = .init()
                     }
                     self.resetMediaDataStarvation()
                 } else {
@@ -606,7 +602,7 @@ public final class ChunkMediaPlayerV2 {
                 self.audioIsRequestingMediaData = false
                 renderSynchronizer.removeRenderer(audioRenderer, at: .invalid)
                 self.loadedPartsMediaData.with { loadedPartsMediaData in
-                    loadedPartsMediaData.audioBufferTimingState = nil
+                    loadedPartsMediaData.audioTimeline = .init()
                 }
                 self.resetMediaDataStarvation()
             }
@@ -1052,7 +1048,7 @@ public final class ChunkMediaPlayerV2 {
             loadedPartsMediaData.seekFromMinTimestamp = timestamp
             loadedPartsMediaData.directMediaData = nil
             loadedPartsMediaData.directReaderId = nil
-            loadedPartsMediaData.audioBufferTimingState = nil
+            loadedPartsMediaData.audioTimeline = .init()
             loadedPartsMediaData.lastVideoSeekFrame = nil
             
             Queue.mainQueue().async {
@@ -1163,7 +1159,7 @@ public final class ChunkMediaPlayerV2 {
             data.ids.removeAll()
             data.directMediaData = nil
             data.lastVideoSeekFrame = nil
-            data.audioBufferTimingState = nil
+            data.audioTimeline = .init()
         }
         let timestamp = synchronizerCurrentTime().seconds
         source.updatePlaybackState(seekTimestamp: seekTimestamp, position: timestamp, isPlaying: false)
@@ -1331,29 +1327,9 @@ public final class ChunkMediaPlayerV2 {
 
     static func audioAfterSeek(_ sample: CMSampleBuffer, from minimumTimestamp: Double?) -> CMSampleBuffer? {
         guard let minimumTimestamp else { return sample }
-        let start = CMSampleBufferGetPresentationTimeStamp(sample)
-        guard start.seconds < minimumTimestamp else { return sample }
-        let end = CMTimeAdd(start, CMSampleBufferGetDuration(sample)).seconds
-        guard end.isFinite, end > minimumTimestamp else { return nil }
-
-        let count = CMSampleBufferGetNumSamples(sample)
-        var lower = 1
-        var upper = count
-        while lower < upper {
-            let index = lower + (upper - lower) / 2
-            var timing = CMSampleTimingInfo()
-            guard CMSampleBufferGetSampleTimingInfo(sample, at: index, timingInfoOut: &timing) == noErr else { return nil }
-            if timing.presentationTimeStamp.seconds < minimumTimestamp {
-                lower = index + 1
-            } else {
-                upper = index
-            }
-        }
-        guard lower < count else { return nil }
-        let range = CFRange(location: lower, length: count - lower)
-        var result: CMSampleBuffer?
-        guard CMSampleBufferCopySampleBufferForRange(allocator: nil, sampleBuffer: sample, sampleRange: range, sampleBufferOut: &result) == noErr else { return nil }
-        return result
+        let timing = MacSampleTiming(sample)
+        let range = PlatformAudioTimeline<CMTime>.retainedSamples(count: timing.count, from: minimumTimestamp, start: timing.start.seconds, end: timing.end, timeAt: timing.time)
+        return range.flatMap(timing.keeping)
     }
 
     private static func presentationDimensions(_ sample: CMSampleBuffer) -> CGSize {
@@ -1412,7 +1388,7 @@ public final class ChunkMediaPlayerV2 {
             switch reader.readSampleBuffer() {
             case let .frame(originalSample):
                 var sample = originalSample
-                if media.offset != 0.0, let shifted = createSampleBuffer(fromSampleBuffer: sample, withTimeOffset: CMTimeMakeWithSeconds(media.offset, preferredTimescale: CMSampleBufferGetPresentationTimeStamp(sample).timescale), duration: nil) {
+                if media.offset != 0.0, let shifted = MacSampleTiming(sample).shifted(by: media.offset) {
                     sample = shifted
                 }
                 let minimumTimestamp = loadedPartsMediaData.seekFromMinTimestamp ?? videoSeekTimestamp
@@ -1439,7 +1415,7 @@ public final class ChunkMediaPlayerV2 {
                 }
                 if !isVideo {
                     guard let audio = Self.audioAfterSeek(sample, from: minimumTimestamp) else { continue }
-                    sample = normalizeAudioSampleBuffer(audio, state: &loadedPartsMediaData.audioBufferTimingState)
+                    sample = normalizeAudioSampleBuffer(audio, timeline: &loadedPartsMediaData.audioTimeline)
                 }
                 guard enqueue(sample) else {
                     return result
@@ -1458,7 +1434,7 @@ public final class ChunkMediaPlayerV2 {
                 loadedPartsMediaData.ids.removeAll()
                 loadedPartsMediaData.directMediaData = nil
                 loadedPartsMediaData.lastVideoSeekFrame = nil
-                loadedPartsMediaData.audioBufferTimingState = nil
+                loadedPartsMediaData.audioTimeline = .init()
                 result.failed = true
                 return result
             }
@@ -1466,90 +1442,13 @@ public final class ChunkMediaPlayerV2 {
         return result
     }
 
-    private static func normalizeAudioSampleBuffer(_ sampleBuffer: CMSampleBuffer, state: inout AudioBufferTimingState?) -> CMSampleBuffer {
-        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        let sampleCount = CMSampleBufferGetNumSamples(sampleBuffer)
-        guard pts.seconds.isFinite, sampleCount > 0, let formatDescription = CMSampleBufferGetFormatDescription(sampleBuffer), let streamDescription = CMAudioFormatDescriptionGetStreamBasicDescription(formatDescription) else {
-            state = nil
-            return sampleBuffer
+    static func normalizeAudioSampleBuffer(_ sample: CMSampleBuffer, timeline: inout PlatformAudioTimeline<CMTime>) -> CMSampleBuffer {
+        let timing = MacSampleTiming(sample)
+        guard timing.start.seconds.isFinite, let rate = timing.sampleRate else {
+            timeline = .init()
+            return sample
         }
-
-        let sampleRateValue = streamDescription.pointee.mSampleRate
-        let roundedSampleRate = sampleRateValue.rounded()
-        guard sampleRateValue.isFinite, roundedSampleRate > 0.0, roundedSampleRate <= Double(Int32.max), abs(sampleRateValue - roundedSampleRate) < 0.001 else {
-            state = nil
-            return sampleBuffer
-        }
-        let sampleRate = CMTimeScale(roundedSampleRate)
-        let sampleCountValue = Int64(sampleCount)
-
-        guard var currentState = state, currentState.sampleRate == sampleRate else {
-            state = AudioBufferTimingState(sampleRate: sampleRate, anchorPts: pts, nextSampleOffset: sampleCountValue)
-            return sampleBuffer
-        }
-
-        let expectedPts = CMTimeAdd(currentState.anchorPts, CMTime(value: currentState.nextSampleOffset, timescale: currentState.sampleRate))
-        let inputDelta = CMTimeSubtract(pts, expectedPts).seconds
-        guard inputDelta.isFinite, abs(inputDelta) <= 2.0 / 1000.0 else {
-            state = AudioBufferTimingState(sampleRate: sampleRate, anchorPts: pts, nextSampleOffset: sampleCountValue)
-            return sampleBuffer
-        }
-
-        let normalizedSampleBuffer: CMSampleBuffer
-        if CMTimeCompare(pts, expectedPts) == 0 {
-            normalizedSampleBuffer = sampleBuffer
-        } else {
-            let timeOffset = CMTimeSubtract(expectedPts, pts)
-            guard let updatedSampleBuffer = createSampleBuffer(fromSampleBuffer: sampleBuffer, withTimeOffset: timeOffset, duration: nil) else {
-                state = AudioBufferTimingState(sampleRate: sampleRate, anchorPts: pts, nextSampleOffset: sampleCountValue)
-                return sampleBuffer
-            }
-            normalizedSampleBuffer = updatedSampleBuffer
-        }
-
-        let (nextSampleOffset, overflow) = currentState.nextSampleOffset.addingReportingOverflow(sampleCountValue)
-        if overflow {
-            state = AudioBufferTimingState(sampleRate: sampleRate, anchorPts: pts, nextSampleOffset: sampleCountValue)
-        } else {
-            currentState.nextSampleOffset = nextSampleOffset
-            state = currentState
-        }
-        return normalizedSampleBuffer
-    }
-}
-
-private func createSampleBuffer(fromSampleBuffer sampleBuffer: CMSampleBuffer, withTimeOffset timeOffset: CMTime, duration: CMTime?) -> CMSampleBuffer? {
-    var itemCount: CMItemCount = 0
-    var status = CMSampleBufferGetSampleTimingInfoArray(sampleBuffer, entryCount: 0, arrayToFill: nil, entriesNeededOut: &itemCount)
-    if status != 0 {
-        return nil
-    }
-    
-    var timingInfo = [CMSampleTimingInfo](repeating: CMSampleTimingInfo(duration: CMTimeMake(value: 0, timescale: 0), presentationTimeStamp: CMTimeMake(value: 0, timescale: 0), decodeTimeStamp: CMTimeMake(value: 0, timescale: 0)), count: itemCount)
-    status = CMSampleBufferGetSampleTimingInfoArray(sampleBuffer, entryCount: itemCount, arrayToFill: &timingInfo, entriesNeededOut: &itemCount)
-    if status != 0 {
-        return nil
-    }
-    
-    if let dur = duration {
-        for i in 0 ..< itemCount {
-            timingInfo[i].decodeTimeStamp = CMTimeAdd(timingInfo[i].decodeTimeStamp, timeOffset)
-            timingInfo[i].presentationTimeStamp = CMTimeAdd(timingInfo[i].presentationTimeStamp, timeOffset)
-            timingInfo[i].duration = dur
-        }
-    } else {
-        for i in 0 ..< itemCount {
-            timingInfo[i].decodeTimeStamp = CMTimeAdd(timingInfo[i].decodeTimeStamp, timeOffset)
-            timingInfo[i].presentationTimeStamp = CMTimeAdd(timingInfo[i].presentationTimeStamp, timeOffset)
-        }
-    }
-    
-    var sampleBufferOffset: CMSampleBuffer?
-    CMSampleBufferCreateCopyWithNewTiming(allocator: kCFAllocatorDefault, sampleBuffer: sampleBuffer, sampleTimingEntryCount: itemCount, sampleTimingArray: &timingInfo, sampleBufferOut: &sampleBufferOffset)
-    
-    if let output = sampleBufferOffset {
-        return output
-    } else {
-        return nil
+        return timeline.normalize(sample, at: timing.start, rate: rate, count: timing.count,
+                                  delta: timing.correction, shifted: timing.shifted)
     }
 }
