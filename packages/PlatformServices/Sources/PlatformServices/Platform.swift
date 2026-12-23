@@ -47,6 +47,7 @@ public protocol PlatformServicing: AnyObject {
     func distanceString(meters: Double) -> String
     func multiplyColors(of nativeBitmap: AnyObject, by matrix: PlatformColorMatrix) -> Bool
     func mapChroma8(from source: AnyObject, to target: AnyObject, table: [UInt8]) -> Bool
+    func makeVideoFrameFilter() -> PlatformVideoFrameFilter?
     func averageColor(of nativeImage: AnyObject, in space: PlatformColorSpace) -> PlatformColor?
     @discardableResult func drawGradient(_ colors: [PlatformColor], from start: CGPoint, to end: CGPoint, in nativeContext: AnyObject) -> Bool
     func pdf(of text: NSAttributedString, layout: PlatformPDFLayout) -> Data?
@@ -83,6 +84,7 @@ public extension PlatformServicing {
     func webHost(_ embed: PlatformWebEmbed) -> PlatformHost? { nil }
     func multiplyColors(of nativeBitmap: AnyObject, by matrix: PlatformColorMatrix) -> Bool { false }
     func mapChroma8(from source: AnyObject, to target: AnyObject, table: [UInt8]) -> Bool { false }
+    func makeVideoFrameFilter() -> PlatformVideoFrameFilter? { nil }
     func averageColor(of nativeImage: AnyObject, in space: PlatformColorSpace) -> PlatformColor? { nil }
     func drawGradient(_ colors: [PlatformColor], from start: CGPoint, to end: CGPoint, in nativeContext: AnyObject) -> Bool { false }
     var geocoder: PlatformGeocoder { UnavailableGeocoder() }

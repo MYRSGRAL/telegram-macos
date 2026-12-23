@@ -1,6 +1,6 @@
 package struct LottieChroma {
     package let saturation: Double
-    @usableFromInline let samples: [UInt16]
+    package let samples: [UInt16]
 
     package static func byteTable(saturation: Double) -> [UInt8] {
         (0 ..< 256).map { value in
@@ -15,9 +15,5 @@ package struct LottieChroma {
             let centered = (Double(sample) - 32768) * scale
             return UInt16(max(0, min(65535, (32768 + centered).rounded()))) & 0xFFC0
         }
-    }
-
-    @inlinable package func wide(_ sample: UInt16) -> UInt16 {
-        samples[Int(sample)]
     }
 }

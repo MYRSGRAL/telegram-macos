@@ -18,18 +18,19 @@ final class LottieChromaTests: XCTestCase {
                 XCTAssertEqual(bytes[value], UInt8(clamping: Int(scaled.rounded())))
             }
             let lookup = LottieChroma(saturation: saturation)
+            XCTAssertEqual(lookup.samples.count, 65536)
             for sample in UInt16.min...UInt16.max {
                 let centered = (Double(sample) - 32768) * saturation
                 let expected = UInt16(max(0, min(65535, (32768 + centered).rounded()))) & 0xFFC0
-                XCTAssertEqual(lookup.wide(sample), expected)
+                XCTAssertEqual(lookup.samples[Int(sample)], expected)
             }
         }
     }
 
     func testPaddingBitsMayAffectRoundingBeforeMasking() {
         let lookup = LottieChroma(saturation: 0.5)
-        XCTAssertEqual(lookup.wide(0x8040), 0x8000)
-        XCTAssertEqual(lookup.wide(0x807F), 0x8040)
-        XCTAssertEqual(lookup.wide(0x8000), 0x8000)
+        XCTAssertEqual(lookup.samples[0x8040], 0x8000)
+        XCTAssertEqual(lookup.samples[0x807F], 0x8040)
+        XCTAssertEqual(lookup.samples[0x8000], 0x8000)
     }
 }
