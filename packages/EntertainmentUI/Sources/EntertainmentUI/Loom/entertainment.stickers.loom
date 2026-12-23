@@ -165,15 +165,17 @@ func searchFiles(result) {
 }
 func searchEmpty() = search.related == nil && count(search.found) == 0 && search.premium == nil
 func gridColumns() = ceil((max(width, 350) - 65) / 70)
-func sectionRows(group, columns) {
-    let header = group.header
-    let lines = chunk(group.items, columns)
-    return [["id": "h." + header.id, "height": group.height, "section": header]] + map(lines, (cells, index) => ["id": "l." + header.id + "." + str(index), "height": 65, "section": header, "cells": cells])
+func sectionRows(group, columns, position) {
+    let id = group.header.id
+    let lines = ceil(count(group.items) / columns)
+    return [["id": "h." + id, "height": group.height, "sectionIndex": position]] +
+        map(range(lines), line => ["id": "l." + id + "." + str(line), "height": 65, "sectionIndex": position, "line": line])
 }
+func rowCells(group, line, columns) = slice(group.items, line * columns, (line + 1) * columns)
 func sectionRowRange(groups, columns, start, end) {
     let group = groups[start]
     let middle = floor((start + end) / 2)
-    return start >= end ? [] : start + 1 == end ? (count(group.items) > 0 ? sectionRows(group, columns) : [])
+    return start >= end ? [] : start + 1 == end ? (count(group.items) > 0 ? sectionRows(group, columns, start) : [])
         : sectionRowRange(groups, columns, start, middle) + sectionRowRange(groups, columns, middle, end)
 }
 func gridRows(groups, columns) = sectionRowRange(groups, columns, 0, count(groups))
@@ -528,16 +530,19 @@ component SectionHeader(section, height) {
     StickerSectionHeader(section: section, height: height, sectionTitle: sectionTitle(section), width: width, packPending: packPending, mode: mode)
 }
 
-component GridRow(row) {
-    if row.cells == nil {
-        SectionHeader(section: row.section, height: row.height).id(row.id)
+component GridRow(row, group, columns) {
+    let section = group.header
+    if row.line == nil {
+        SectionHeader(section: section, height: row.height).id(row.id)
     } else {
+        let cells = rowCells(group, row.line, columns)
+        let create = cells[0].create
         ZStack(alignment: .topLeading) {
-            if row.cells[0].create {
-                CreateTile(cell: row.cells[0])
+            if create {
+                CreateTile(cell: cells[0])
             }
-            for cell, index in (row.cells[0].create ? removeAt(row.cells, 0) : row.cells) key cell.id {
-                StickerCell(section: row.section, item: cell, column: row.cells[0].create ? index + 1 : index)
+            for cell, index in (create ? removeAt(cells, 0) : cells) key cell.id {
+                StickerCell(section: section, item: cell, column: create ? index + 1 : index)
             }
         }.frame(height: row.height).fillWidth().id(row.id)
     }
@@ -612,9 +617,11 @@ component Page(footer) {
             ScrollView {
                 Spacer().frame(height: 46).fillWidth()
                 if live {
+                    let columns = gridColumns()
+                    let sections = searching() ? searchSections() : packSections()
                     List(spacing: 0) {
-                        for row in gridRows(searching() ? searchSections() : packSections(), gridColumns()) key row.id {
-                            GridRow(row: row)
+                        for row in gridRows(sections, columns) key row.id {
+                            GridRow(row: row, group: sections[row.sectionIndex], columns: columns)
                         }.rowHeight(row.height)
                     }
                 }

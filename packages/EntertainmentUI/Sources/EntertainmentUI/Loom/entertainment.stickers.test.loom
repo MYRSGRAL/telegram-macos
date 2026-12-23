@@ -184,7 +184,53 @@ test "virtual rows preserve header and line keys across widths" {
     expect(count(gridRows(searchSections(), 5)) == 3)
     expect(gridRows(searchSections(), 5)[0].id == "h.found.1_9" && gridRows(searchSections(), 5)[1].id == "l.found.1_9.0" && gridRows(searchSections(), 5)[2].id == "l.found.1_9.1")
     expect(count(gridRows(searchSections(), 6)) == 2 && gridRows(searchSections(), 6)[0].height == 55 && gridRows(searchSections(), 6)[1].height == 65)
-    expect(gridRows(searchSections(), 5)[2].cells == [["id": "6", "premium": false]])
+    expect(gridRows(searchSections(), 5)[2].sectionIndex == 1 && gridRows(searchSections(), 5)[2].line == 1)
+    expect(rowCells(searchSections()[1], 1, 5) == [["id": "6", "premium": false]])
+}
+
+test "при установке и перестановке наборов ячейка создания следует за первым набором" {
+    scenario("packs")
+    set(packs: ["installed": state("packs").installed])
+    expect(element("create.pack.p1").exists && element("cell.pack.p1.s10").frame.x == 75)
+    set(packs: ["installed": [["packId": "new", "title": "New", "items": [["id": "n1", "premium": false]]]] + state("packs").installed])
+    expect(element("create.pack.new").exists && !element("create.pack.p1").exists)
+    expect(element("cell.pack.new.n1").frame.x == 75 && element("cell.pack.p1.s10").frame.x == 5)
+    expect(element("cell.pack.p2.s20").frame.y > element("cell.pack.p1.s10").frame.y)
+    set(packs: ["installed": reverse(state("packs").installed)])
+    expect(element("create.pack.p2").exists && !element("create.pack.new").exists)
+    expect(element("cell.pack.p2.s20").frame.y < element("cell.pack.p1.s10").frame.y)
+    set(packs: ["installed": slice(state("packs").installed, 1, 3)])
+    expect(element("create.pack.p1").exists && !element("cell.pack.p2.s20").exists)
+}
+
+test "реализованная строка обновляет ячейки при смене ширины и данных с тем же ключом" {
+    scenario("packs")
+    set(packs: ["installed": state("packs").installed], canCreate: false)
+    expect(element("cell.pack.p1.s15").frame.x == 5)
+    set(width: 416)
+    expect(element("cell.pack.p1.s15").frame.x == 355)
+    set(packs: ["installed": [
+        ["packId": "p1", "title": "Cats", "items": [["id": "premium", "premium": true], ["id": "s15", "premium": false]]],
+        state("packs").installed[1]
+    ]])
+    expect(element("cell.pack.p1.s15").frame.x == 5 && element("cell.pack.p1.premium").frame.x == 75)
+    expect(!element("cell.pack.p1.s10").exists)
+    set(packs: mergeRecord(state("packs"), ["premiumBlocked": true]))
+    expect(!element("cell.pack.p1.premium").exists && element("cell.pack.p1.s15").frame.x == 5)
+}
+
+test "прокрутка до конца строит ячейки последнего набора с правильным ключом" {
+    scenario("packs")
+    set(packs: ["installed": state("packs").installed + [
+        ["packId": "p3", "title": "3", "items": state("packs").installed[0].items],
+        ["packId": "p4", "title": "4", "items": state("packs").installed[0].items],
+        ["packId": "p5", "title": "5", "items": state("packs").installed[0].items],
+        ["packId": "last", "title": "Last", "items": [["id": "end", "premium": false]]]
+    ]])
+    expect(!element("cell.pack.last.end").visible)
+    scroll(1000, id: "grid")
+    expect(element("grid").scrollOffset > 0 && element("cell.pack.last.end").visible)
+    expect(element("cell.pack.last.end").frame.x == 5)
 }
 
 test "search combines local and remote sets in order and chooses which media to retain" {
