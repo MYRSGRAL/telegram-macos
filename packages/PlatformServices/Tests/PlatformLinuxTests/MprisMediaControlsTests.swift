@@ -4,7 +4,7 @@ import XCTest
 @testable import PlatformLinux
 
 final class MprisMediaControlsTests: XCTestCase {
-    private final class FakeBus: MprisBus {
+    private class RecordedBus {
         var calls: [String] = []
         var player: MprisPlayer?
         var replies: [(Bool) -> Void] = []
@@ -36,7 +36,24 @@ final class MprisMediaControlsTests: XCTestCase {
         }
     }
 
-    private let bus = FakeBus()
+    private final class LegacyBus: RecordedBus, MprisBus {}
+
+    private final class ArtworkBus: RecordedBus, MprisBus {
+        let supportsArtwork = true
+        var artwork: [PlatformImage?] = []
+
+        func export(_ player: MprisPlayer, artwork: PlatformImage?, reply: @escaping (Bool) -> Void) {
+            self.artwork.append(artwork)
+            export(player, reply: reply)
+        }
+
+        func update(_ player: MprisPlayer, artwork: PlatformImage?, changed: Set<MprisProperty>) {
+            self.artwork.append(artwork)
+            update(player, changed: changed)
+        }
+    }
+
+    private let bus = LegacyBus()
     private var clock = 100.0
     private var controls: MprisMediaControls!
     private var observation: PlatformObservation?
@@ -51,8 +68,8 @@ final class MprisMediaControlsTests: XCTestCase {
         }
     }
 
-    private func publish(_ title: String = "Song", artist: String? = "Artist", state: PlatformNowPlaying.State = .playing, duration: Double = 60, elapsed: Double = 0, rate: Double = 1) {
-        controls.publish(PlatformNowPlaying(title: title, artist: artist, kind: .audio, state: state, duration: duration, elapsed: elapsed, rate: rate))
+    private func publish(_ title: String = "Song", artist: String? = "Artist", state: PlatformNowPlaying.State = .playing, duration: Double = 60, elapsed: Double = 0, rate: Double = 1, artwork: PlatformImage? = nil) {
+        controls.publish(PlatformNowPlaying(title: title, artist: artist, kind: .audio, state: state, duration: duration, elapsed: elapsed, rate: rate, artwork: artwork))
     }
 
     private func send(_ event: MprisEvent) -> [PlatformMediaCommand] {
@@ -79,9 +96,9 @@ final class MprisMediaControlsTests: XCTestCase {
     }
 
     func testPausingKeepsTheLastRateAndHoldsThePosition() {
-        publish(rate: 1.5)
+        publish(rate: 1.5, artwork: .empty)
         clock += 2
-        publish(state: .paused, elapsed: 3, rate: 0)
+        publish(state: .paused, elapsed: 3, rate: 0, artwork: .empty)
         XCTAssertEqual(bus.takeCalls(), ["export", "update PlaybackStatus"])
         XCTAssertEqual(bus.player?.rate, 1.5)
         clock += 10
@@ -214,6 +231,112 @@ final class MprisMediaControlsTests: XCTestCase {
         XCTAssertEqual(send(.play), [.play])
     }
 
+    func testArtworkChangesUpdateMetadataWithoutChangingTrack() throws {
+        let bus = ArtworkBus()
+        controls = MprisMediaControls(bus: bus) { 0 }
+        let cover = PlatformImage.empty
+        let equivalent = PlatformImage(width: cover.width, height: cover.height, scale: cover.scale, storage: cover.storage)
+        let replacement = try XCTUnwrap(PlatformImage(width: 1, height: 1, pixels: PlatformPixels(premultipliedRGBA: Data(count: 4))))
+
+        publish()
+        let trackID = try XCTUnwrap(bus.player?.metadata.trackID)
+        publish(artwork: cover)
+        publish(artwork: equivalent)
+        publish(state: .paused, artwork: cover)
+        publish(state: .paused, duration: 61, artwork: cover)
+        publish(state: .paused, duration: 61, artwork: replacement)
+        publish(state: .paused, duration: 61)
+        publish(state: .paused, duration: 61)
+
+        XCTAssertEqual(bus.takeCalls(), ["export", "update Metadata", "update PlaybackStatus", "update Metadata", "update Metadata", "update Metadata"])
+        XCTAssertEqual(bus.artwork, [nil, cover, cover, cover, replacement, nil])
+        XCTAssertEqual(bus.player?.metadata.trackID, trackID)
+    }
+
+    func testResumedTrackReportsItsPositionAndArtworkTogether() throws {
+        let bus = ArtworkBus()
+        controls = MprisMediaControls(bus: bus) { 0 }
+        let cover = PlatformImage.empty
+        let replacement = try XCTUnwrap(cover.resized(width: 2, height: 2))
+
+        publish()
+        let firstTrackID = try XCTUnwrap(bus.player?.metadata.trackID)
+        publish("Next", elapsed: 30, artwork: cover)
+        let nextTrackID = try XCTUnwrap(bus.player?.metadata.trackID)
+        XCTAssertNotEqual(nextTrackID, firstTrackID)
+        XCTAssertEqual(bus.takeCalls(), ["export", "update Metadata", "seeked 30000000"])
+
+        publish("Next", elapsed: 30, artwork: replacement)
+        XCTAssertEqual(bus.takeCalls(), ["update Metadata"])
+        XCTAssertEqual(bus.artwork, [nil, cover, replacement])
+        XCTAssertEqual(bus.player?.metadata.trackID, nextTrackID)
+    }
+
+    func testLegacyBusIgnoresArtworkOnlyChanges() {
+        publish()
+        publish(artwork: .empty)
+        publish()
+        XCTAssertEqual(bus.takeCalls(), ["export"])
+    }
+
+    func testArtworkChangesDuringExportAreCoalescedUntilTheReply() throws {
+        let bus = ArtworkBus()
+        bus.acceptsAtOnce = false
+        controls = MprisMediaControls(bus: bus) { 0 }
+        let cover = PlatformImage.empty
+        let replacement = try XCTUnwrap(cover.resized(width: 2, height: 2))
+
+        publish(artwork: cover)
+        publish()
+        publish(state: .paused, artwork: replacement)
+        XCTAssertEqual(bus.takeCalls(), ["export"])
+        XCTAssertEqual(bus.artwork, [cover])
+        bus.replies.removeFirst()(true)
+        XCTAssertEqual(bus.takeCalls(), ["update Metadata,PlaybackStatus"])
+        XCTAssertEqual(bus.artwork, [cover, replacement])
+    }
+
+    func testWithdrawingAnUnansweredExportReleasesItsArtwork() throws {
+        let bus = ArtworkBus()
+        bus.acceptsAtOnce = false
+        controls = MprisMediaControls(bus: bus) { 0 }
+        weak var storage: PlatformImageStorage?
+        do {
+            let artwork = try XCTUnwrap(PlatformImage.empty.resized(width: 2, height: 2))
+            storage = artwork.storage
+            publish(artwork: artwork)
+        }
+        bus.artwork.removeAll()
+        publish()
+        XCTAssertNotNil(storage)
+
+        controls.publish(nil)
+        XCTAssertNil(storage)
+        XCTAssertEqual(bus.replies.count, 1)
+    }
+
+    func testRecoveryExportsTheLatestArtworkAndIgnoresTheOldReply() throws {
+        let bus = ArtworkBus()
+        bus.acceptsAtOnce = false
+        controls = MprisMediaControls(bus: bus) { 0 }
+        let cover = PlatformImage.empty
+        let replacement = try XCTUnwrap(cover.resized(width: 2, height: 2))
+
+        publish(artwork: cover)
+        bus.handler?(.busLost)
+        publish(artwork: replacement)
+        XCTAssertEqual(bus.takeCalls(), ["export"])
+        bus.handler?(.busAvailable)
+        XCTAssertEqual(bus.takeCalls(), ["export"])
+        bus.replies.removeFirst()(true)
+        XCTAssertEqual(bus.takeCalls(), [])
+        XCTAssertEqual(bus.artwork, [cover, replacement])
+        publish()
+        bus.replies.removeFirst()(true)
+        XCTAssertEqual(bus.takeCalls(), ["update Metadata"])
+        XCTAssertEqual(bus.artwork, [cover, replacement, nil])
+    }
+
     func testARefusedOrLatePlayerIsNotUpdated() {
         bus.acceptsAtOnce = false
         publish()
@@ -259,7 +382,7 @@ final class MprisMediaControlsTests: XCTestCase {
 
     func testReleaseWithdrawsAnActiveOrPendingExport() {
         for immediate in [true, false] {
-            let bus = FakeBus()
+            let bus = LegacyBus()
             bus.acceptsAtOnce = immediate
             var owner: MprisMediaControls? = MprisMediaControls(bus: bus)
             owner?.publish(PlatformNowPlaying(title: "Song", kind: .audio, state: .playing, duration: 60, elapsed: 0, rate: 1))
