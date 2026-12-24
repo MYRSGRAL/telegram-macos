@@ -46,16 +46,32 @@ public enum MprisEvent: Equatable, Sendable {
 }
 
 public protocol MprisBus: AnyObject {
+    var supportsArtwork: Bool { get }
     func export(_ player: MprisPlayer, reply: @escaping (Bool) -> Void)
+    func export(_ player: MprisPlayer, artwork: PlatformImage?, reply: @escaping (Bool) -> Void)
     func update(_ player: MprisPlayer, changed: Set<MprisProperty>)
+    func update(_ player: MprisPlayer, artwork: PlatformImage?, changed: Set<MprisProperty>)
     func seeked(to position: Int64)
     func withdraw()
     func observe(_ handler: @escaping (MprisEvent) -> Void) -> PlatformObservation
 }
 
+public extension MprisBus {
+    var supportsArtwork: Bool { false }
+
+    func export(_ player: MprisPlayer, artwork: PlatformImage?, reply: @escaping (Bool) -> Void) {
+        export(player, reply: reply)
+    }
+
+    func update(_ player: MprisPlayer, artwork: PlatformImage?, changed: Set<MprisProperty>) {
+        update(player, changed: changed)
+    }
+}
+
 public final class MprisMediaControls: PlatformMediaControls {
     private struct Shown {
         var player: MprisPlayer
+        var artwork: PlatformImage?
         var position: Double
         var at: Double
 
@@ -74,7 +90,7 @@ public final class MprisMediaControls: PlatformMediaControls {
     private var rate = 1.0
     private var available: PlatformMediaCommands = []
     private var busAvailable = true
-    private var pendingExport: UUID?
+    private var pendingExport: (id: UUID, snapshot: Shown)?
     private var shown: Shown?
     private var observation: PlatformObservation?
 
@@ -120,38 +136,41 @@ public final class MprisMediaControls: PlatformMediaControls {
     }
 
     private func sync() {
+        let supportsArtwork = bus.supportsArtwork
         lock.lock()
         guard busAvailable, let player = player(), pendingExport == nil else {
             lock.unlock()
             return
         }
         let time = now(), position = currentPosition(at: time)
+        let current = Shown(player: player, artwork: supportsArtwork ? item?.artwork : nil, position: position, at: time)
         guard let last = shown else {
             let attempt = UUID()
-            pendingExport = attempt
+            pendingExport = (attempt, current)
             lock.unlock()
-            bus.export(player) { [weak self] in self?.exported(attempt, Shown(player: player, position: position, at: time), accepted: $0) }
+            bus.export(player, artwork: current.artwork) { [weak self] in self?.exported(attempt, accepted: $0) }
             return
         }
-        let changed = player.changes(from: last.player)
+        var changed = player.changes(from: last.player)
+        if current.artwork != last.artwork { changed.insert(.metadata) }
         let isSameTrack = player.metadata.trackID == last.player.metadata.trackID
         let expected = isSameTrack ? last.expected(at: time) : 0
         let isPlaying = (isSameTrack ? last.player : player).status == .playing
         let jumped = abs(position - expected) > (isPlaying ? 0.5 : 0.01)
-        shown = Shown(player: player, position: position, at: time)
+        shown = current
         lock.unlock()
-        if !changed.isEmpty { bus.update(player, changed: changed) }
+        if !changed.isEmpty { bus.update(player, artwork: current.artwork, changed: changed) }
         if jumped { bus.seeked(to: Self.microseconds(position)) }
     }
 
-    private func exported(_ attempt: UUID, _ exported: Shown, accepted: Bool) {
+    private func exported(_ attempt: UUID, accepted: Bool) {
         lock.lock()
-        guard pendingExport == attempt else {
+        guard let pending = pendingExport, pending.id == attempt else {
             lock.unlock()
             return
         }
         pendingExport = nil
-        shown = accepted ? exported : nil
+        shown = accepted ? pending.snapshot : nil
         lock.unlock()
         if accepted { sync() }
     }
