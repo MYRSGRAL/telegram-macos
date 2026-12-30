@@ -1,5 +1,5 @@
 import Foundation
-import LoomCore
+import LoomApp
 
 public enum TelegramAPIErrorCode: String, CaseIterable, Equatable, Hashable {
     case permissionDenied = "ERR_PERMISSION_DENIED"

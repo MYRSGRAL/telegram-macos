@@ -1,5 +1,5 @@
 import Foundation
-import LoomCore
+import LoomApp
 
 public struct TelegramReadParameter {
     public enum Kind: String {

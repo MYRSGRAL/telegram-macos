@@ -1,5 +1,5 @@
 import Foundation
-import LoomCore
+import LoomApp
 
 public enum TelegramPowerQueryRecords {
     public static func messageAnalytics(

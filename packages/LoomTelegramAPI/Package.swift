@@ -15,11 +15,14 @@ let package = Package(
     targets: [
         .target(
             name: "LoomTelegramAPI",
-            dependencies: [.product(name: "LoomCore", package: "Loom")],
+            dependencies: [
+                .product(name: "LoomCore", package: "Loom"),
+                .product(name: "LoomApp", package: "Loom"),
+            ],
             plugins: [.plugin(name: "AppDataPlugin")]
         ),
         .plugin(name: "AppDataPlugin", capability: .buildTool()),
-        .target(name: "TextDetection", dependencies: [.product(name: "LoomCore", package: "Loom", condition: .when(platforms: [.linux, .windows]))]),
+        .target(name: "TextDetection", dependencies: [.product(name: "LoomApp", package: "Loom", condition: .when(platforms: [.linux, .windows]))]),
         .testTarget(name: "TextDetectionTests", dependencies: ["TextDetection"]),
         .testTarget(
             name: "LoomTelegramAPITests",

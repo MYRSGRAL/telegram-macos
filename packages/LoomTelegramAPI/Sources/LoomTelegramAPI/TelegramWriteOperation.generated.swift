@@ -1,4 +1,4 @@
-import LoomCore
+import LoomApp
 
 public enum TelegramWriteOperation: String, CaseIterable, Equatable, Hashable {
     case sendText = "telegram.write.sendText"

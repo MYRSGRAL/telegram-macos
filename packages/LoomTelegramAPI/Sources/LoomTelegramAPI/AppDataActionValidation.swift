@@ -1,5 +1,5 @@
 import Foundation
-import LoomCore
+import LoomApp
 
 extension LoomAppDataAction: AppDataOperation {
     func canonicalize(_ args: [Value]) -> [Value]? {
