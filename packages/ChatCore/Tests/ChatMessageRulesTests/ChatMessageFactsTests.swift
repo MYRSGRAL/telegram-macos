@@ -1,5 +1,5 @@
 import ChatMessageRules
-import LoomCore
+import LoomApp
 import MessageTypes
 import TelegramCore
 import XCTest
